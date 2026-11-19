@@ -156,6 +156,16 @@ class _FlexHead:
     self._untested_hardware_warned.add(op)
     logger.warning(UNTESTED_HARDWARE_WARNING, type(self).__name__, op)
 
+  def load_mounted_tips(self, tips: List[Optional[Tip]]) -> None:
+    """Replace this head's per-channel tip record with ``tips``, one entry per channel.
+
+    For a caller that keeps the tip record itself and hands it to the head before
+    each operation. Moves nothing and asks the robot nothing.
+    """
+    if len(tips) != self.channels:
+      raise ValueError(f"{self.mount}: expected {self.channels} channel entries, got {len(tips)}")
+    self._channel_tips = list(tips)
+
   def get_mounted_tips(self) -> List[Optional[Tip]]:
     """Per-channel tip state (Case-2: no private-attribute peeking by consumers).
 

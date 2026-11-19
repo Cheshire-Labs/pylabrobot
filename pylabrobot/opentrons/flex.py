@@ -212,6 +212,15 @@ class OpentronsFlex(OpentronsRobot):
     """
     self._current_labware_id = None
 
+  def set_pipetting_position(self, labware: Optional[Resource]) -> None:
+    """Say which labware the gantry is over, for a caller that keeps that record itself.
+
+    ``None``, or labware not loaded in this run, means unknown: the next pipetting
+    move arcs to the traversal plane first.
+    """
+    name = None if labware is None else labware.name
+    self._current_labware_id = None if name is None else self._loaded_labware.get(name)
+
   def attach_deck(self, deck: FlexDeck) -> None:
     """Swap in a new deck, so a caller can describe the deck without rebuilding
     the robot (and losing the link and the run with it).
