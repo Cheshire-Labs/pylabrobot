@@ -405,6 +405,11 @@ class ChatterboxTransport:
           }
         )
       return {"data": instruments}
+    if path.endswith("/currentState"):
+      return {"data": {"tipStates": {
+        pipette_id: {"hasTip": self._tip_detected.get(mount, False)}
+        for pipette_id, mount in self._pipette_id_to_mount.items()
+      }}}
     if "/commands/" in path:  # a poll for one command's status
       cmd_id = path.rsplit("/", 1)[-1]
       cmd_data = self._cmds.get(

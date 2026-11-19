@@ -152,6 +152,7 @@ class FlexGripper:
         },
       )
     self.flex._note_labware_offset(name, result)
+    self.flex._loaded_slots[name] = to_slot
 
     deck.unassign_child_at_slot(from_slot)
     deck.assign_child_at_slot(resource, to_slot)

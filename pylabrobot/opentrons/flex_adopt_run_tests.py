@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from pylabrobot.opentrons import OpentronsFlex
 from pylabrobot.resources.opentrons.flex_deck import FlexDeck
+from pylabrobot.resources.opentrons.flex_plates import corning_96_wellplate_360ul_flat
 
 _RUN = "run-1"
 _LEFT_PIPETTE = "pip-left"
@@ -24,6 +25,8 @@ class _RobotWithAnOpenRun:
 
   async def get(self, path: str) -> Dict[str, Any]:
     self.requests.append(f"GET {path}")
+    if "/commands/" in path:
+      return {"data": {"id": path.rsplit("/", 1)[-1], "status": "succeeded", "result": {}}}
     if path == "/runs":
       return {"data": self.runs}
     if path == f"/runs/{_RUN}":
@@ -36,6 +39,8 @@ class _RobotWithAnOpenRun:
     if path == f"/runs/{_RUN}/loaded_labware_definitions":
       return {"data": [{"namespace": "pylabrobot", "version": 1, "parameters": {"loadName": "plate_1_abc"},
                         "wells": {"A1": {"z": 1.0, "depth": 10.0}}, "cornerOffsetFromSlot": {"z": 0.0}}]}
+    if path == f"/runs/{_RUN}/currentState":
+      return {"data": {"tipStates": {_LEFT_PIPETTE: {"hasTip": True}}}}
     if path == "/instruments":
       return {"data": [{"instrumentType": "pipette", "mount": "left", "instrumentName": "p50_multi_flex",
                         "instrumentModel": "p50_multi_v3.5",
@@ -91,6 +96,51 @@ class TestAdoptCurrentRun(unittest.TestCase):
     flex, robot = self._flex([])
     self.assertFalse(asyncio.run(flex.adopt_current_run()))
     self.assertEqual(robot.requests, ["GET /runs"])
+
+
+
+class TestReleaseLabwareTheDeckDoesNotPlace(unittest.TestCase):
+  def _adopted(self) -> Tuple[OpentronsFlex, _RobotWithAnOpenRun]:
+    robot = _RobotWithAnOpenRun([_open_run()])
+    flex = OpentronsFlex(deck=FlexDeck(), host="localhost", transport=robot)
+    asyncio.run(flex.adopt_current_run())
+    robot.requests.clear()
+    return flex, robot
+
+  def _moved_off_deck(self, robot: _RobotWithAnOpenRun) -> int:
+    return sum("moveLabware" in request for request in robot.requests)
+
+  def test_labware_the_deck_still_has_at_the_runs_slot_stays_loaded(self):
+    flex, robot = self._adopted()
+    flex.deck.assign_child_at_slot(corning_96_wellplate_360ul_flat(name="plate_1"), "C2")
+    asyncio.run(flex.release_labware_the_deck_does_not_place())
+    self.assertEqual(self._moved_off_deck(robot), 0)
+    self.assertIn("plate_1", flex._loaded_labware)
+
+  def test_labware_the_deck_no_longer_has_leaves_the_run(self):
+    flex, robot = self._adopted()
+    asyncio.run(flex.release_labware_the_deck_does_not_place())
+    self.assertEqual(self._moved_off_deck(robot), 1)
+    self.assertNotIn("plate_1", flex._loaded_labware)
+
+  def test_labware_the_deck_places_at_another_slot_leaves_the_run_to_reload_there(self):
+    flex, robot = self._adopted()
+    flex.deck.assign_child_at_slot(corning_96_wellplate_360ul_flat(name="plate_1"), "D2")
+    asyncio.run(flex.release_labware_the_deck_does_not_place())
+    self.assertEqual(self._moved_off_deck(robot), 1)
+    self.assertNotIn("plate_1", flex._loaded_labware)
+
+
+class TestRunTipStates(unittest.TestCase):
+  def test_the_runs_tip_state_is_read_per_pipette(self):
+    flex, _ = TestAdoptCurrentRun._flex(TestAdoptCurrentRun(), [_open_run()])
+    asyncio.run(flex.adopt_current_run())
+    self.assertEqual(asyncio.run(flex.run_tip_states()), {_LEFT_PIPETTE: True})
+
+  def test_no_run_reads_nothing(self):
+    flex, robot = TestAdoptCurrentRun._flex(TestAdoptCurrentRun(), [])
+    self.assertEqual(asyncio.run(flex.run_tip_states()), {})
+    self.assertEqual(robot.requests, [])
 
 
 if __name__ == "__main__":

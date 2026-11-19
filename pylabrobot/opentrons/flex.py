@@ -182,6 +182,8 @@ class OpentronsFlex(OpentronsRobot):
     self._stub_labware: Set[str] = set()
     # mount -> pipette id of a run this object adopted, so heads reuse the run's pipettes and their tip state.
     self._adopted_pipettes: Dict[str, str] = {}
+    # resource.name -> the slot the run loaded it at, which is where the robot believes it is.
+    self._loaded_slots: Dict[str, str] = {}
     # The labware id the robot last pipetted over, None when unknown. On the robot
     # and not the head: one x/y gantry, so a move by either head moves both.
     self._current_labware_id: Optional[str] = None
@@ -224,6 +226,37 @@ class OpentronsFlex(OpentronsRobot):
     name = None if labware is None else labware.name
     self._current_labware_id = None if name is None else self._loaded_labware.get(name)
 
+  async def release_labware_the_deck_does_not_place(self) -> None:
+    """Tell the robot that labware it loaded has left, where this deck no longer has it at that slot.
+
+    For a caller that rebuilds the deck from its own record: labware the record dropped,
+    or placed somewhere else, would otherwise stay loaded at its old slot in the run, and
+    later commands would address it there. Each one is moved off deck and re-loads at the
+    record's slot on its next use. Moves nothing physical.
+    """
+    for name in list(self._loaded_labware):
+      slot = self._loaded_slots.get(name)
+      placed = self.deck.get_resource(name) if self.deck.has_resource(name) else None
+      if placed is not None and slot is not None and str(self.deck.get_slot(placed)) == slot:
+        continue
+      await self._execute_command(
+        "moveLabware",
+        {"labwareId": self._loaded_labware[name], "newLocation": "offDeck", "strategy": "manualMoveWithoutPause"},
+      )
+      del self._loaded_labware[name]
+      self._loaded_slots.pop(name, None)
+      self._defined_labware.pop(name, None)
+      self._loaded_geometry.pop(name, None)
+      self._stub_labware.discard(name)
+
+  async def run_tip_states(self) -> Dict[str, bool]:
+    """pipette id -> whether the run believes that pipette holds a tip. Empty when the robot does not say."""
+    if self.run_id is None:
+      return {}
+    data = cast(Dict[str, Any], (await self._get(f"/runs/{self.run_id}/currentState")).get("data", {}))
+    states = cast(Dict[str, Dict[str, Any]], data.get("tipStates") or {})
+    return {pipette: bool(state.get("hasTip")) for pipette, state in states.items()}
+
   def attach_deck(self, deck: FlexDeck) -> None:
     """Swap in a new deck, so a caller can describe the deck without rebuilding
     the robot (and losing the link and the run with it).
@@ -233,6 +266,7 @@ class OpentronsFlex(OpentronsRobot):
     """
     self.deck = deck
     self._loaded_labware.clear()
+    self._loaded_slots.clear()
     self._defined_labware.clear()
     self._stub_labware.clear()
     self._current_labware_id = None
@@ -252,6 +286,7 @@ class OpentronsFlex(OpentronsRobot):
     self._current_labware_id = None
     self._loaded_geometry.clear()
     self._adopted_pipettes.clear()
+    self._loaded_slots.clear()
 
   async def adopt_current_run(self) -> bool:
     """Take back the run this robot still holds open, instead of starting a new one.
@@ -289,6 +324,9 @@ class OpentronsFlex(OpentronsRobot):
       if not isinstance(name, str):
         continue
       self._loaded_labware[name] = cast(str, labware["id"])
+      slot = cast(Dict[str, Any], labware.get("location") or {}).get("slotName")
+      if isinstance(slot, str):
+        self._loaded_slots[name] = slot
       uri = cast(str, labware.get("definitionUri", ""))
       namespace, load_name, version = uri.split("/")
       if namespace != _OT_NAMESPACE:
@@ -476,6 +514,7 @@ class OpentronsFlex(OpentronsRobot):
       )
 
     self._loaded_labware[name] = labware_id
+    self._loaded_slots[name] = str(slot)
     definition = result.get("result", {}).get("definition")
     if isinstance(definition, dict):
       self._loaded_geometry[name] = _LoadedGeometry(
@@ -619,6 +658,7 @@ class OpentronsFlex(OpentronsRobot):
         },
       )
       del self._loaded_labware[name]
+    self._loaded_slots.pop(name, None)
     self._defined_labware.pop(name, None)
     self._loaded_geometry.pop(name, None)
     self._stub_labware.discard(name)
