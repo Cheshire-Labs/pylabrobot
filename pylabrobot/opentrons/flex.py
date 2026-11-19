@@ -29,6 +29,7 @@ from pylabrobot.opentrons.robot import (
   DEFAULT_STATUS_POLL_INTERVAL,
   OpentronsError,
   OpentronsRobot,
+  _TERMINAL_RUN_STATUSES,
 )
 from pylabrobot.opentrons.transport import OpentronsTransport
 from pylabrobot.resources import Container, Plate, Resource, TipRack
@@ -179,6 +180,8 @@ class OpentronsFlex(OpentronsRobot):
     # Names loaded under the non-pipettable movable stub. Tracked separately so
     # a pipetting op refuses them even on a load-cache hit.
     self._stub_labware: Set[str] = set()
+    # mount -> pipette id of a run this object adopted, so heads reuse the run's pipettes and their tip state.
+    self._adopted_pipettes: Dict[str, str] = {}
     # The labware id the robot last pipetted over, None when unknown. On the robot
     # and not the head: one x/y gantry, so a move by either head moves both.
     self._current_labware_id: Optional[str] = None
@@ -239,12 +242,69 @@ class OpentronsFlex(OpentronsRobot):
     # labwareIds and uploaded definitions are both run-scoped server-side, so
     # a new run must not serve cached identities from a previous one.
     run_id = await super()._create_run()
+    self._forget_run_identities()
+    return run_id
+
+  def _forget_run_identities(self) -> None:
     self._loaded_labware.clear()
     self._defined_labware.clear()
     self._stub_labware.clear()
     self._current_labware_id = None
     self._loaded_geometry.clear()
-    return run_id
+    self._adopted_pipettes.clear()
+
+  async def adopt_current_run(self) -> bool:
+    """Take back the run this robot still holds open, instead of starting a new one.
+
+    For a caller whose process restarted while its run stayed open: a new run would
+    forget the tips the pipettes hold, and the robot refuses to aspirate or drop
+    with a pipette it thinks is bare. Only a live run with no protocol is adopted,
+    since that is the kind this object opens. Reads the run's pipettes, labware and
+    definitions back, so later commands address what the run already loaded.
+    Moves nothing. False when there is no such run, and nothing changes.
+    """
+    runs = cast(List[Dict[str, Any]], (await self._get("/runs")).get("data", []))
+    open_runs = [
+      run
+      for run in runs
+      if run.get("current")
+      and run.get("status") not in _TERMINAL_RUN_STATUSES
+      and not run.get("protocolId")
+    ]
+    if not open_runs:
+      return False
+    run_id = cast(str, open_runs[-1]["id"])
+    run = cast(Dict[str, Any], (await self._get(f"/runs/{run_id}")).get("data", {}))
+    definitions = cast(
+      List[Dict[str, Any]],
+      (await self._get(f"/runs/{run_id}/loaded_labware_definitions")).get("data", []),
+    )
+    by_uri = {
+      f"{d['namespace']}/{d['parameters']['loadName']}/{d['version']}": d for d in definitions
+    }
+    self.run_id = run_id
+    self._forget_run_identities()
+    for labware in cast(List[Dict[str, Any]], run.get("labware", [])):
+      name = labware.get("displayName")
+      if not isinstance(name, str):
+        continue
+      self._loaded_labware[name] = cast(str, labware["id"])
+      uri = cast(str, labware.get("definitionUri", ""))
+      namespace, load_name, version = uri.split("/")
+      if namespace != _OT_NAMESPACE:
+        self._defined_labware[name] = (namespace, load_name, int(version))
+      definition = by_uri.get(uri)
+      if definition is not None:
+        self._loaded_geometry[name] = _LoadedGeometry(
+          wells=cast(Dict[str, Dict[str, Any]], definition.get("wells", {})),
+          corner_offset_z=_corner_offset_z(definition),
+          offset_id=cast(Optional[str], labware.get("offsetId")),
+        )
+    self._adopted_pipettes = {
+      cast(str, p["mount"]): cast(str, p["id"]) for p in cast(List[Dict[str, Any]], run.get("pipettes", []))
+    }
+    logger.info("Adopted run %s with %d labware", run_id, len(self._loaded_labware))
+    return True
 
   async def _model_setup(self) -> None:
     """Discover and compose heads. Homing is setup()'s own step, so that a
@@ -273,7 +333,7 @@ class OpentronsFlex(OpentronsRobot):
       )
 
     for pip in pipettes:
-      pipette_id = await self._load_pipette(pip.pipette_name, pip.mount)
+      pipette_id = self._adopted_pipettes.get(pip.mount) or await self._load_pipette(pip.pipette_name, pip.mount)
       head_cls = _CHANNELS_TO_HEAD.get(pip.channels)
       if head_cls is None:
         raise OpentronsError(
