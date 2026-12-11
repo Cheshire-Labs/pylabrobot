@@ -73,8 +73,9 @@ def _make_flex_tip_rack(
       TipSpot,
       num_items_x=_NUM_COLS,
       num_items_y=_NUM_ROWS,
-      dx=_DX,
-      dy=_DY,
+      # dx and dy place a spot's corner; _DX and _DY are its centre.
+      dx=_DX - _SPOT_SIZE / 2,
+      dy=_DY - _SPOT_SIZE / 2,
       dz=0.0,
       item_dx=_PITCH,
       item_dy=_PITCH,
