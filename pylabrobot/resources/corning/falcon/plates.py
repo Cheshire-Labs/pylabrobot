@@ -86,7 +86,7 @@ def cor_falcon_96_wellplate_250uL_Rb(name: str, lid: Optional[Lid] = None) -> Pl
     "size_y": BOTTOM_INNER_WELL_RADIUS * 2,
     "size_z": 14.30,  # from spec
     "bottom_type": WellBottomType.U,
-    "max_volume": 0.25,  # from spec
+    "max_volume": 250,  # uL, from spec
   }
 
   return Plate(
